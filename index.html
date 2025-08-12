@@ -1,0 +1,365 @@
+# The previous cell reset the state before saving.
+html_content = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Lace Time Mini Game with Prize Spinner v2</title>
+<style>
+  :root {
+    --bg: #002366;
+    --card: #ffffff;
+    --ink: #111111;
+    --muted: #888888;
+  }
+  body { margin: 0; font-family: system-ui, Arial, sans-serif; background: var(--bg); }
+  .wrap { padding: 20px; }
+  h2 { color: white; font-size: 36px; margin: 0 0 12px 0; }
+  .grid { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  .left { flex: 0 0 280px; }
+  .card { background: var(--card); border-radius: 12px; padding: 12px; box-shadow: 0 2px 6px rgba(0,0,0,0.15); }
+  .legend h3 { font-size: 20px; margin: 0 0 8px 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: center; }
+  th, td { padding: 6px 4px; }
+  .dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; border: 2px solid var(--ink); }
+  .prize { margin-top: 20px; padding: 10px; background: #f0f0f0; border-radius: 8px; text-align: center; }
+  .controls { margin-top: 20px; padding: 10px; background: #ffffff; border-radius: 8px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .btn { padding: 6px 10px; border: 1px solid var(--ink); border-radius: 4px; background: #ffffff; cursor: pointer; }
+  .btn:active { transform: translateY(1px); }
+  .btn-reset { padding: 6px 10px; background: #ef4444; color: #ffffff; border: none; border-radius: 4px; cursor: pointer; }
+  .stage { flex: 1 1 480px; min-width: 320px; overflow-x: auto; background: transparent; }
+  svg { width: 100%; height: auto; display: block; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h2>Lace Time</h2>
+
+    <div class="grid">
+      <div class="left">
+        <div class="card legend">
+          <h3>Shifts</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Bubble</th>
+                <th>Shift</th>
+                <th>Position</th>
+              </tr>
+            </thead>
+            <tbody id="legend-rows"></tbody>
+          </table>
+          <div class="prize">
+            <div style="font-weight:600">Winner Prize</div>
+            <div id="prize-name" style="font-size:14px"></div>
+            <div id="prize-icon" style="margin-top:8px; font-size:20px"></div>
+            <div id="prize-status" style="font-size:12px; margin-top:6px; color:#333"></div>
+          </div>
+        </div>
+
+        <div class="controls">
+          <button class="btn" data-next="A">Next A</button>
+          <button class="btn" data-next="B">Next B</button>
+          <button class="btn" data-next="C">Next C</button>
+          <button class="btn" data-next="D">Next D</button>
+          <button class="btn" id="advance-all">Advance all</button>
+          <button class="btn-reset" id="reset-all">Reset</button>
+        </div>
+      </div>
+
+      <div class="stage">
+        <svg id="board" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid meet" aria-label="Lace Time Board">
+          <g>
+            <path id="sample-path" fill="none" stroke="transparent"></path>
+          </g>
+          <g id="guide-layer"></g>
+          <g id="markers-layer"></g>
+          <g id="tokens-layer"></g>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+<script>
+(function(){
+  const total = 28;
+  const winnerStep = total + 1;
+
+  const colors = { A: "#ef4444", B: "#3b82f6", C: "#f97316", D: "#a855f7" };
+  const square = 48;
+  const marker = 64;
+  const pad = 10;
+
+  const prizeOptions = [
+    { name: "T shirt", icon: "👕" },
+    { name: "Mug", icon: "☕" },
+    { name: "Hat", icon: "🧢" },
+    { name: "Gift Card", icon: "🎁" },
+    { name: "Lunch", icon: "🍽️" }
+  ];
+  let prizeIndex = 0;
+  let spinning = false;
+  let spinTimer = null;
+  let stopTimer = null;
+
+  const svg = document.getElementById("board");
+  const samplePath = document.getElementById("sample-path");
+  const guideLayer = document.getElementById("guide-layer");
+  const markersLayer = document.getElementById("markers-layer");
+  const tokensLayer = document.getElementById("tokens-layer");
+  const legendRows = document.getElementById("legend-rows");
+  const prizeName = document.getElementById("prize-name");
+  const prizeIcon = document.getElementById("prize-icon");
+  const prizeStatus = document.getElementById("prize-status");
+
+  const geom = (() => {
+    const w = 1000;
+    const h = 600;
+    const mx = 60;
+    const my = 60;
+    const d = [
+      `M ${w / 2} ${my}`,
+      `C ${w - mx} ${my - 40}, ${w - mx} ${h / 3 + 40}, ${w / 2} ${h / 3}`,
+      `S ${mx} ${(h / 3) * 2 - 40}, ${w / 2} ${(h / 3) * 2}`,
+      `S ${w - mx} ${h - my}, ${w / 2} ${h - my}`
+    ].join(" ");
+    return { w, h, d };
+  })();
+
+  samplePath.setAttribute("d", geom.d);
+
+  let points = [];
+  function samplePoints() {
+    const L = samplePath.getTotalLength();
+    const pts = [];
+    for (let i = 0; i < total; i++) {
+      const t = i / (total - 1);
+      const p = samplePath.getPointAtLength(L * t);
+      pts.push({ x: p.x, y: p.y, idx: i + 1 });
+    }
+    for (let j = 23; j <= 27; j++) pts[j].y += 20;
+    points = pts;
+  }
+
+  function startBox() {
+    if (!points[0]) return { x: 0, y: 0, w: 0, h: 0 };
+    return { x: points[0].x - marker - 55, y: points[0].y - marker / 2, w: marker, h: marker };
+  }
+
+  function winnerBox() {
+    if (!points[27]) return { x: 0, y: 0, w: 0, h: 0 };
+    return { x: points[27].x - marker - 55, y: points[27].y - marker / 2, w: marker, h: marker };
+  }
+
+  function tokenPos(k, step) {
+    const s = startBox();
+    const w = winnerBox();
+    if (step === 0) {
+      if (k === "A") return { x: s.x + pad, y: s.y + pad };
+      if (k === "B") return { x: s.x + s.w - pad, y: s.y + pad };
+      if (k === "C") return { x: s.x + pad, y: s.y + s.h - pad };
+      return { x: s.x + s.w - pad, y: s.y + s.h - pad };
+    }
+    if (step >= 1 && step <= total) {
+      const p = points[step - 1];
+      const left = p.x - square / 2 + pad;
+      const right = p.x + square / 2 - pad;
+      const top = p.y - square / 2 + pad;
+      const bottom = p.y + square / 2 - pad;
+      if (k === "A") return { x: left, y: top };
+      if (k === "B") return { x: right, y: top };
+      if (k === "C") return { x: left, y: bottom };
+      return { x: right, y: bottom };
+    }
+    return { x: w.x + w.w / 2, y: w.y + w.h / 2 };
+  }
+
+  function labelFor(step) {
+    if (step === 0) return "Start";
+    if (step === winnerStep) return "Winner";
+    return String(step);
+  }
+
+  function guidePathD() {
+    if (points.length !== total) return "";
+    const s = startBox();
+    const w = winnerBox();
+    const segs = [
+      `M ${s.x + s.w / 2} ${s.y + s.h / 2}`,
+      `L ${points[0].x} ${points[0].y}`
+    ];
+    for (let i = 1; i < points.length; i++) segs.push(`L ${points[i].x} ${points[i].y}`);
+    segs.push(`L ${w.x + w.w / 2} ${w.y + w.h / 2}`);
+    return segs.join(" ");
+  }
+
+  let tokens = { A: 0, B: 0, C: 0, D: 0 };
+
+  function renderLegend() {
+    legendRows.innerHTML = "";
+    Object.entries(tokens).forEach(([k, step]) => {
+      const tr = document.createElement("tr");
+      const tdDot = document.createElement("td");
+      const dot = document.createElement("span");
+      dot.className = "dot";
+      dot.style.background = colors[k];
+      tdDot.appendChild(dot);
+      const tdShift = document.createElement("td");
+      tdShift.textContent = k;
+      const tdPos = document.createElement("td");
+      tdPos.textContent = labelFor(step);
+      tr.append(tdDot, tdShift, tdPos);
+      legendRows.appendChild(tr);
+    });
+
+    prizeName.textContent = prizeOptions[prizeIndex].name;
+    prizeIcon.textContent = prizeOptions[prizeIndex].icon;
+    prizeStatus.textContent = spinning ? "Spinning" : "Ready";
+    prizeName.style.opacity = spinning ? "0.6" : "1";
+  }
+
+  function renderMarkers() {
+    markersLayer.innerHTML = "";
+
+    const s = startBox();
+    const w = winnerBox();
+
+    const rs = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rs.setAttribute("x", s.x); rs.setAttribute("y", s.y);
+    rs.setAttribute("width", 64); rs.setAttribute("height", 64);
+    rs.setAttribute("fill", "#ffffff"); rs.setAttribute("stroke", "#888888");
+    markersLayer.appendChild(rs);
+
+    const ts = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    ts.setAttribute("x", s.x + 32); ts.setAttribute("y", s.y + 32);
+    ts.setAttribute("text-anchor", "middle");
+    ts.setAttribute("dominant-baseline", "middle");
+    ts.textContent = "START";
+    markersLayer.appendChild(ts);
+
+    const rw = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rw.setAttribute("x", w.x); rw.setAttribute("y", w.y);
+    rw.setAttribute("width", 64); rw.setAttribute("height", 64);
+    rw.setAttribute("fill", "#ffffff"); rw.setAttribute("stroke", "#888888");
+    markersLayer.appendChild(rw);
+
+    const tw = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    tw.setAttribute("x", w.x + 32); tw.setAttribute("y", w.y + 32);
+    tw.setAttribute("text-anchor", "middle");
+    tw.setAttribute("dominant-baseline", "middle");
+    tw.textContent = "WINNER";
+    markersLayer.appendChild(tw);
+
+    points.forEach(p => {
+      const r = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      r.setAttribute("x", p.x - square / 2);
+      r.setAttribute("y", p.y - square / 2);
+      r.setAttribute("width", square);
+      r.setAttribute("height", square);
+      r.setAttribute("fill", "#ffffff");
+      r.setAttribute("stroke", "#888888");
+      markersLayer.appendChild(r);
+
+      const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
+      t.setAttribute("x", p.x);
+      t.setAttribute("y", p.y);
+      t.setAttribute("text-anchor", "middle");
+      t.setAttribute("dominant-baseline", "middle");
+      t.textContent = p.idx;
+      markersLayer.appendChild(t);
+    });
+  }
+
+  function renderGuide() {
+    guideLayer.innerHTML = "";
+    if (points.length !== total) return;
+    const g = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    g.setAttribute("d", guidePathD());
+    g.setAttribute("fill", "none");
+    g.setAttribute("stroke", "purple");
+    g.setAttribute("stroke-width", "4");
+    g.setAttribute("stroke-linecap", "round");
+    guideLayer.appendChild(g);
+  }
+
+  function renderTokens() {
+    tokensLayer.innerHTML = "";
+    Object.entries(tokens).forEach(([k, step]) => {
+      if (points.length !== total) return;
+      const pos = tokenPos(k, step);
+      const inWinner = step === winnerStep;
+      const c = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      c.setAttribute("cx", pos.x);
+      c.setAttribute("cy", pos.y);
+      c.setAttribute("r", inWinner ? 16 : 10);
+      c.setAttribute("fill", inWinner ? "#fde047" : colors[k]);
+      c.setAttribute("stroke", "#111111");
+      c.setAttribute("stroke-width", inWinner ? 3 : 2);
+      tokensLayer.appendChild(c);
+    });
+  }
+
+  function renderAll() {
+    renderLegend();
+    renderMarkers();
+    renderGuide();
+    renderTokens();
+  }
+
+  function startPrizeSpin() {
+    if (spinning) return;
+    spinning = true;
+    if (spinTimer) clearInterval(spinTimer);
+    if (stopTimer) clearTimeout(stopTimer);
+    spinTimer = setInterval(() => {
+      prizeIndex = (prizeIndex + 1) % prizeOptions.length;
+      renderLegend();
+    }, 120);
+    stopTimer = setTimeout(() => {
+      if (spinTimer) clearInterval(spinTimer);
+      const final = Math.floor(Math.random() * prizeOptions.length);
+      prizeIndex = final;
+      spinning = false;
+      renderLegend();
+    }, 1500);
+  }
+
+  function advance(k) {
+    tokens[k] = Math.min(tokens[k] + 1, winnerStep);
+    renderAll();
+  }
+  function advanceAll() {
+    Object.keys(tokens).forEach(k => { tokens[k] = Math.min(tokens[k] + 1, winnerStep); });
+    renderAll();
+  }
+  function resetAll() {
+    tokens = { A: 0, B: 0, C: 0, D: 0 };
+    startPrizeSpin();
+    renderAll();
+  }
+
+  document.querySelectorAll("[data-next]").forEach(btn => {
+    btn.addEventListener("click", () => advance(btn.getAttribute("data-next")));
+  });
+  document.getElementById("advance-all").addEventListener("click", advanceAll);
+  document.getElementById("reset-all").addEventListener("click", resetAll);
+
+  // init
+  samplePoints();
+  renderAll();
+
+  // cleanup on unload
+  window.addEventListener("beforeunload", () => {
+    if (spinTimer) clearInterval(spinTimer);
+    if (stopTimer) clearTimeout(stopTimer);
+  });
+})();
+</script>
+</body>
+</html>
+"""
+path = "/mnt/data/mini_game_prize_spinner_v2.html"
+with open(path, "w", encoding="utf-8") as f:
+    f.write(html_content)
+
+path
